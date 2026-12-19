@@ -30,6 +30,5 @@ module ElectricityMeter
 
     # The jobs dashboard (/jobs) is only reachable from the LAN for now.
     config.mission_control.jobs.http_basic_auth_enabled = false
-
   end
 end

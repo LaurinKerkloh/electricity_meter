@@ -12,7 +12,7 @@ class Device < ApplicationRecord
 
   def self.update_states
     marker = LightManager.read_marker
-    all.each do |device|
+    all.find_each do |device|
       device.update(on: marker[device.marker_position - 1])
     end
   end
