@@ -27,10 +27,10 @@ MariaDB are dropped. **Keep both VMs running until cutover is done and verified.
 ## Current state
 ### CT 402 (done)
 - Debian 13, unprivileged, `nesting=1`, 2 cores, 1 GB RAM, 512 MB swap, 16 GB
-  `local-zfs`, `onboot=1`, MAC `BC:24:11:56:CC:E5`.
-- **Temporary DHCP IP `192.168.0.223`** (not reserved; may change on reboot,
-  check with `ssh zuhause pct exec 402 -- ip -4 -br a`). SSH as root from the Mac
-  works (host's authorized keys were copied).
+  `local-zfs`, `onboot=1`, MAC `6E:39:7A:0A:4B:BB` (was `BC:24:11:56:CC:E5`).
+- IP `192.168.0.122` via the router's DHCP reservation for MAC `6E:39:7A:0A:4B:BB`
+  (VM 700's old MAC, see 7.3). SSH as root from the Mac works (host's authorized keys
+  were copied).
 - Timezone UTC (same as both VMs). `unattended-upgrades` enabled (Debian default).
 - Packages: `ruby` 3.3.14, `ruby-dev`, `build-essential`, `libyaml-dev`, `git`,
   `sqlite3`, `mosquitto` 2.0.21, `unattended-upgrades`, `curl`.
@@ -62,26 +62,47 @@ MariaDB are dropped. **Keep both VMs running until cutover is done and verified.
   VM 701's volume. Queue/cache/cable DBs on the CT are fresh. The CT app switches the
   devices now. Readings between ~21:53 and 21:57 UTC on Nov 23 are missing in SQLite;
   the MariaDB merge (7.2) fills them.
+- **Cutover step 7.2 done.** `mqtt2db` on VM 700 is stopped. All 20.01 M MariaDB rows
+  (except the pre-2000 ones) were merged into the CT's SQLite with the app stopped, in one
+  transaction, with dedup on `(meter, time)`, including a range match for the Oct 2025
+  SQLite rows that have fractional seconds. Result: 20.1 M rows from 2023-08-20, 2.5 GB.
+  Gaps in both sources (not fillable): Solar Aug 2025 (partial) and Sep 2025 (none),
+  Haus Dec 2025 (partial). 245 SQLite rows have `reading` NULL; left as is.
+  Pre-merge backup: `/home/rails/production-pre-merge.sqlite3` (delete after cutover).
+- **Cutover step 7.3 done.** VM 700 is stopped with `onboot 0`. CT 402 has VM 700's MAC
+  and is on **`192.168.0.122`** (the old `.223` is gone). Both meters and the app connect
+  to the CT's Mosquitto (`192.168.0.166` is the user's Mac via VPN).
+- **Cutover step 7.4 done.** VM 701 is stopped with `onboot 0`. Readings arrive, web UI
+  and `/jobs` return 200, the Lightmanager marker is read on every house reading and
+  matches `devices.on`. An actual switch wasn't observable (no solar surplus in December;
+  last switch Dec 11); check once there is surplus. Both VMs stay stopped until the
+  user says to delete them.
+- **Cutover step 7.5 done.** Host `/root/README.md`: CT 402 added to the guest table,
+  VM 700/701 marked "stopped, replaced by CT 402" (remove the rows when the VMs are
+  deleted). CT 402 has its own `/root/README.md`. Merge staging files are deleted.
+- `RAILS_ENV=production` is exported in `/home/rails/.profile`, so `su - rails` shells
+  don't need the prefix.
 - `MqttListener` reconnects every 5 s after a broker outage (`c0e6424`, deployed and
   tested against a Mosquitto restart). Messages published while it isn't subscribed
   are lost (QoS 0, clean session); accepted.
-- In progress: Ruby/gem upgrade (uncommitted in the working tree, not yet on the CT).
-  Ruby stays on Debian's apt Ruby (3.3.14 on the CT; `.ruby-version` must match it;
-  on the Mac via mise). All gems updated, Rails 8.1 with `load_defaults 8.1`;
-  `tailwindcss-rails` stays on 3.x (v4 is a CSS migration). Adds the optional Solid
-  Queue batches migration in `db/queue_migrate/`. Deploy on the CT: pull,
-  `bundle install`, `assets:precompile db:migrate`, restart.
-- Dead route `resources :trigger_points` (no controller): 404 on Rails 8.0, 500 on 8.1.
-  Left in place; the user decides.
+- Ruby/gem upgrade deployed on the CT (`4d50841`). Ruby stays on Debian's apt Ruby
+  (3.3.14; `.ruby-version` must match it; on the Mac via mise). Rails 8.1 with
+  `load_defaults 8.1`, Puma 8, Solid Queue 1.7 (batches migration applied);
+  `tailwindcss-rails` stays on 3.x (v4 is a CSS migration).
+- Bug in `4d50841`: `SwitchingConfiguration.load` uses `sole`, which raises on an
+  empty table instead of returning `nil`, so the `create!` branch never runs. Fine on
+  the CT (exactly one row); breaks on a fresh DB. The user doesn't want it fixed
+  for now; don't touch it.
 - The app exits with status 255 on SIGTERM (also in Docker), so `systemctl stop`
   leaves the unit `failed`. Harmless.
 - Known: `/` returns 500 on an empty DB (`overview/show.html.erb:2`, `@house` nil)
   until the first reading of each meter exists.
+- Nextcloud export (step 8) committed, not deployed: `NextcloudExportJob`,
+  `config/recurring.yml` (`0 6 * * 1 UTC`). Verified locally with a stubbed upload
+  (week bounds, file names, number format). Not yet tested against Nextcloud.
 
 ### Not started
 - `bin/deploy`.
-- Data merge, cutover, READMEs.
-- Nextcloud export job (do this **after** the app runs on the CT).
 
 ## Remaining steps
 Steps 1–5 are done (step 4 skipped, see "Current state").
@@ -123,8 +144,9 @@ Steps 1–5 are done (step 4 skipped, see "Current state").
       `6E:39:7A:0A:4B:BB`, so the router's DHCP reservation hands it
       **`192.168.0.122`**. Both meters (Tasmota `.120` Haus, `.121` Solar) publish
       to `192.168.0.122` by IP, so nothing changes on them. The web UI moves from
-      `.123` to `.122`. Optionally add a second NIC with VM 701's MAC
-      `FE:4E:64:58:94:F1` to keep `.123`. Ask the user.
+      `.123` to `.122`. No second NIC for `.123`: the user wants only `.122`.
+      Set VM 700 `onboot 0`, otherwise it boots with the same MAC after a host reboot.
+      Proxmox firewall is disabled, so there are no guest rules to move.
    4. Shut down VM 701. Verify that readings arrive, switching works, and the web UI
       loads. Keep the VMs (stopped) for a while; delete them only on the user's go.
    5. Update the host's `/root/README.md` (guest table: remove VM 700/701, add
@@ -150,10 +172,8 @@ of Feb/Mar 2026; MariaDB part of Oct 2025). **Merge MariaDB into SQLite**:
 - Columns: `electricity_meter_name` (`Haus`/`Solar`) → `meter` (`house`/`solar`),
   plus `reading`, `current_power`, `time`. Set `created_at`/`updated_at` = `time`.
 - `time` is the raw Tasmota `Time` (local time, no zone) in both DBs and matches
-  between them. Rails parses it as UTC (`MqttMessageHandler`). The notes used to
-  assume local time, but a CT reading stored at 11:57 UTC had `time` 11:57, so the
-  meters probably send UTC; verify against MariaDB. Either way, keep the values
-  identical during the migration.
+  between them. Rails parses it as UTC (`MqttMessageHandler`). Verified: the meters
+  send UTC (latest rows in both DBs matched the UTC clock to the second).
 - `MqttMessageHandler` stores `time` without a fraction (`2026-11-23 22:10:50`).
 - Unique index `(time, meter)` → `INSERT OR IGNORE`. First check that the text
   format of `time` in SQLite (e.g. `2026-11-22 10:24:08`, with or without a

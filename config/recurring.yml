@@ -2,3 +2,7 @@ production:
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
     schedule: every hour at minute 12
+  nextcloud_export:
+    class: NextcloudExportJob
+    # Explicit UTC: without a zone, Solid Queue uses config.time_zone (Europe/Berlin).
+    schedule: "0 6 * * 1 UTC"
